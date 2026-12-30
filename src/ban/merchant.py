@@ -17,8 +17,11 @@ def draft_merchant_quote(reference: MarketReference, *, margin_bps: str, fiat_am
     ticket = positive_decimal(fiat_amount)
     if ticket > Decimal("1000000000"):
         raise ValueError("display amount too large")
+    raw_margin = str(margin_bps)
+    if len(raw_margin) > 32:
+        raise ValueError("invalid spread in basis points")
     try:
-        margin = Decimal(str(margin_bps))
+        margin = Decimal(raw_margin)
     except (ValueError, ArithmeticError):
         raise ValueError("invalid spread in basis points") from None
     if not margin.is_finite() or not 0 <= margin <= 2500 or margin.as_tuple().exponent < -2:

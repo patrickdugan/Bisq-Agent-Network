@@ -23,8 +23,11 @@ def currency_code(value: str) -> str:
 
 
 def positive_decimal(value: str | Decimal) -> Decimal:
+    raw = str(value)
+    if len(raw) > 64:
+        raise InvalidData("decimal amount too long")
     try:
-        amount = Decimal(str(value))
+        amount = Decimal(raw)
     except Exception as exc:
         raise InvalidData("invalid decimal amount") from exc
     if not amount.is_finite() or amount <= 0:

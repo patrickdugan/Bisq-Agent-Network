@@ -1,4 +1,5 @@
 """Consent, retention, privacy and cohort metric regressions."""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -68,22 +69,25 @@ class CohortTests(unittest.TestCase):
         self.assertTrue(withdraw(self.path, merchant_id=item["merchant_id"],
                                  request_attested=True)["deleted"])
         self.assertEqual(cohort_report(self.path, "PHP")["enrolled"], 0)
-        with sqlite3.connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM cohort_merchants").fetchone()[0], 0)
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM cohort_merchants").fetchone()[0], 0)
 
     def test_consent_renewal_and_expiration(self):
         item = self.join()
         past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-        with sqlite3.connect(self.path) as db:
-            db.execute("UPDATE cohort_merchants SET consent_until=?", (past,))
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                db.execute("UPDATE cohort_merchants SET consent_until=?", (past,))
         self.assertEqual(cohort_report(self.path, "PHP")["enrolled"], 0)
         with self.assertRaises(CohortError):
             renew_consent(self.path, merchant_id=item["merchant_id"], consent_attested=False)
         self.assertEqual(renew_consent(self.path, merchant_id=item["merchant_id"],
                                        consent_attested=True)["consent_record"], "operator_attested")
         self.assertEqual(cohort_report(self.path, "PHP")["enrolled"], 1)
-        with sqlite3.connect(self.path) as db:
-            db.execute("UPDATE cohort_merchants SET consent_until=?", (past,))
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                db.execute("UPDATE cohort_merchants SET consent_until=?", (past,))
         self.assertEqual(purge_expired(self.path)["expired_profiles_deleted"], 1)
         self.assertEqual(list_merchants(self.path)["total"], 0)
 
@@ -108,8 +112,9 @@ class CohortTests(unittest.TestCase):
         self.assertEqual(cohort_report(self.path, "PHP")["enrolled"], 0)
         self.join()
         self.assertEqual(cohort_report(self.path, "PHP")["enrolled"], 1)
-        with sqlite3.connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
+        with closing(sqlite3.connect(self.path)) as db:
+            with db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
 
     def test_cli_enroll_and_report(self):
         p = parser()

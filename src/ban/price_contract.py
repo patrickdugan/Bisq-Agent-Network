@@ -24,7 +24,7 @@ def monetary_value(data: Any, code: str, kind: str, precision: int) -> int:
     if not isinstance(data, dict):
         raise ContractViolation("missing structured monetary side")
     if (data.get("type") != kind or data.get("code") != code
-            or data.get("precision") != precision):
+            or type(data.get("precision")) is not int or data["precision"] != precision):
         raise ContractViolation("currency, precision or type mismatch")
     return positive_long(data.get("value"), "monetary.value")
 
@@ -62,7 +62,7 @@ class AmountBounds:
 
     def contains(self, fiat_amount: Decimal, fiat_per_btc: Decimal | None) -> str:
         if self.denomination == "BTC":
-            if fiat_per_btc is None:
+            if fiat_per_btc is None or not fiat_per_btc.is_finite() or fiat_per_btc <= 0:
                 return "unknown_dynamic_price"
             required = fiat_amount / fiat_per_btc
         else:

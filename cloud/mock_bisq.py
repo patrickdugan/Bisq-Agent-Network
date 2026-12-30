@@ -1,6 +1,7 @@
 """SYNTHETIC REST node for cloud integration tests. Not a real Bisq node."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import hmac
 import json
 import os
 
@@ -30,8 +31,10 @@ class FakeBisqHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        if (self.headers.get("Bisq-Client-Id") != EXPECTED_CLIENT
-                or self.headers.get("Bisq-Session-Id") != EXPECTED_SESSION):
+        client = self.headers.get("Bisq-Client-Id") or ""
+        session = self.headers.get("Bisq-Session-Id") or ""
+        if (not hmac.compare_digest(client, EXPECTED_CLIENT)
+                or not hmac.compare_digest(session, EXPECTED_SESSION)):
             self._respond(401, {"error": "synthetic auth headers missing"})
             return
         if self.path == "/api/v1/config/capabilities":

@@ -17,6 +17,29 @@ class AdapterError(RuntimeError):
     pass
 
 
+_MAX_JSON_BYTES = 1_048_576
+
+
+def _read_bounded_json(path: Path):
+    with path.open("rb") as handle:
+        raw = handle.read(_MAX_JSON_BYTES + 1)
+    if len(raw) > _MAX_JSON_BYTES:
+        raise ValueError("fixture exceeds 1 MiB")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _validate_header_token(value: str | None, name: str) -> str | None:
+    if value is None or value == "":
+        return value
+    if (
+        not isinstance(value, str)
+        or len(value) > 256
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value)
+    ):
+        raise AdapterError(f"invalid {name} header value")
+    return value
+
+
 class FixtureAdapter:
     def __init__(self, fixtures_dir: Path | None = None):
         self.fixtures_dir = fixtures_dir or Path(os.getenv("BAN_FIXTURES_DIR", str(Path(__file__).resolve().parents[2] / "fixtures")))
@@ -27,7 +50,7 @@ class FixtureAdapter:
         if not path.is_file():
             raise AdapterError("no synthetic fixture for this currency")
         try:
-            return normalize_snapshot(json.loads(path.read_text(encoding="utf-8")), code, "SYNTHETIC_FIXTURE")
+            return normalize_snapshot(_read_bounded_json(path), code, "SYNTHETIC_FIXTURE")
         except (OSError, ValueError) as exc:
             raise AdapterError("could not load fixture") from exc
 
@@ -37,7 +60,7 @@ class FixtureAdapter:
         if not path.is_file():
             raise AdapterError("no synthetic market reference for this currency")
         try:
-            return decode_reference(json.loads(path.read_text(encoding="utf-8")), code, "SYNTHETIC_FIXTURE")
+            return decode_reference(_read_bounded_json(path), code, "SYNTHETIC_FIXTURE")
         except (OSError, ValueError) as exc:
             raise AdapterError("invalid synthetic market reference") from exc
 
@@ -61,6 +84,10 @@ class Bisq2LocalAdapter:
         session_id: str | None = None,
     ):
         url = urlsplit(base_url)
+        try:
+            port = url.port
+        except ValueError:
+            port = None
         if (
             url.scheme != "http"
             or url.hostname not in ("127.0.0.1", "::1", "localhost")
@@ -69,12 +96,14 @@ class Bisq2LocalAdapter:
             or url.query
             or url.fragment
             or url.path.rstrip("/") != "/api/v1"
-            or not url.port
+            or not port
+            or not 1 <= port <= 65535
         ):
             raise AdapterError("Bisq 2 REST endpoint must be a loopback HTTP URL ending /api/v1")
-        self.base_url = base_url.rstrip("/")
-        self.client_id = client_id
-        self.session_id = session_id
+        host = f"[{url.hostname}]" if url.hostname == "::1" else url.hostname
+        self.base_url = f"http://{host}:{port}/api/v1"
+        self.client_id = _validate_header_token(client_id, "Bisq-Client-Id")
+        self.session_id = _validate_header_token(session_id, "Bisq-Session-Id")
 
     def _get_json(self, path: str):
         url = self.base_url + path

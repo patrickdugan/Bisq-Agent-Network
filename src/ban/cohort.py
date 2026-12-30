@@ -5,6 +5,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
+import os
 import re
 import sqlite3
 from uuid import uuid4
@@ -60,18 +61,17 @@ def _db_path(db_path: str | Path) -> Path:
 
 def _open(db_path: str | Path) -> sqlite3.Connection:
     path = _db_path(db_path)
-    # Create a private file atomically when it does not already exist.
+    # Create a private file atomically with mode 0600 when it does not already exist.
     # On Windows, local filesystem ACLs remain the operating system's responsibility.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
-        fd = path.open("xb")
+        fd = os.open(path, flags, 0o600)
     except FileExistsError:
         pass
     else:
-        fd.close()
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+        os.close(fd)
     db = sqlite3.connect(path, timeout=5, factory=_ClosingConnection)
     db.execute("PRAGMA foreign_keys = ON")
     db.execute(SCHEMA)
