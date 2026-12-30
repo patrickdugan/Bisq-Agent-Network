@@ -9,9 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import json
+import os
 import sqlite3
 
-from .trade_status import TradeObservation, ObservationError, validate_id
+from .trade_status import TradeObservation, ObservationError, _STATE, validate_id
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS uncertain_intents (
@@ -39,16 +40,36 @@ class RecoveryRecord:
         return False
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Commit or rollback via context manager, then close the connection."""
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 class RecoveryJournal:
     """A tiny durable journal, distinct from the aggregate GTM event ledger."""
 
     def __init__(self, database: str | Path):
-        self.database = Path(database)
+        self.database = Path(database).expanduser()
+        if self.database.is_dir():
+            raise ObservationError("recovery database path must be a file")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(self.database, flags, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
         with self._connect() as db:
             db.execute(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.database, timeout=5.0)
+        return sqlite3.connect(self.database, timeout=5.0, factory=_ClosingConnection)
 
     def record_ambiguous(self, intent_id: str, offer_id: str, commitment: str) -> RecoveryRecord:
         """Record a *previously submitted* uncertain intent, without executing it.
@@ -91,9 +112,17 @@ class RecoveryJournal:
         for this offer. A snapshot can show a matching trade but cannot prove
         that an earlier request created that particular trade.
         """
-        if not isinstance(observations, tuple) or not all(
+        validate_id(intent_id)
+        if not isinstance(observations, tuple) or len(observations) > 1000 or not all(
                 isinstance(obs, TradeObservation) for obs in observations):
             raise ObservationError("expected validated observations")
+        for obs in observations:
+            validate_id(obs.trade_id)
+            validate_id(obs.offer_id)
+            if not isinstance(obs.state, str) or not _STATE.fullmatch(obs.state):
+                raise ObservationError("invalid trade state")
+            if obs.lifecycle not in ("OPEN", "CLOSED"):
+                raise ObservationError("invalid trade lifecycle")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(

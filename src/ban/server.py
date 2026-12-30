@@ -32,11 +32,19 @@ def handler_class(source: str | None = None, db_path: str | None = None):
         server_version = "BAN/0.3"
         sys_version = ""
 
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(10)
+
         def log_message(self, format, *args):
             # Avoid recording URLs (which can contain sensitive trading intent).
             return
 
-        def reply(self, status: int, content: bytes, content_type: str):
+        def _valid_host(self) -> bool:
+            port = self.server.server_port
+            return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+        def reply(self, status: int, content: bytes, content_type: str, *, allow_get_only: bool = False):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
@@ -46,20 +54,36 @@ def handler_class(source: str | None = None, db_path: str | None = None):
             self.send_header("Content-Security-Policy",
                              "default-src 'self'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+            if allow_get_only:
+                self.send_header("Allow", "GET")
             self.end_headers()
-            self.wfile.write(content)
+            if self.command != "HEAD":
+                self.wfile.write(content)
 
-        def json(self, status: int, data):
+        def json(self, status: int, data, *, allow_get_only: bool = False):
             self.reply(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+                       "application/json; charset=utf-8", allow_get_only=allow_get_only)
 
-        def do_POST(self):
-            self.json(405, {"error": "read_only", "message": "This service accepts GET only"})
+        def _reject_mutation(self):
+            if not self._valid_host():
+                self.json(403, {"error": "invalid_host"})
+                return
+            self.json(405, {"error": "read_only", "message": "This service accepts GET only"},
+                      allow_get_only=True)
+
+        do_POST = _reject_mutation
+        do_PUT = _reject_mutation
+        do_DELETE = _reject_mutation
+        do_PATCH = _reject_mutation
+        do_OPTIONS = _reject_mutation
+        do_HEAD = _reject_mutation
 
         def do_GET(self):
-            port = self.server.server_port
-            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            if not self._valid_host():
                 self.json(403, {"error": "invalid_host"})
+                return
+            if len(self.path) > 4096:
+                self.json(414, {"error": "uri_too_long", "message": "Request URI exceeds 4096 bytes"})
                 return
             url = urlsplit(self.path)
             if url.path in STATIC_FILES:
